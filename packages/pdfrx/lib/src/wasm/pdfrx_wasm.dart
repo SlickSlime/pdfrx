@@ -611,7 +611,7 @@ class _PdfDocumentWasm extends PdfDocument {
   }
 
   @override
-  Future<void> invertColors() async {
+  Future<bool> invertColors({PdfPageProgressCallback? onProgress}) async {
     throw UnimplementedError('invertColors() is not implemented for WASM backend.');
   }
 }

@@ -291,8 +291,20 @@ abstract class PdfDocument {
   ///
   /// The document is modified in place; use [encodePdf] or [encodePdfToFile] afterwards to save the result.
   /// Encrypted documents cannot be modified and throw a `PdfException`.
-  Future<void> invertColors();
+  ///
+  /// [onProgress] is called after each page with the number of pages processed so far; returning false from it
+  /// stops the operation and makes this function return false. A stopped document is left partially inverted,
+  /// so discard it rather than saving it.
+  ///
+  /// Pages are processed one call at a time on the shared worker isolate, so a viewer showing the same document
+  /// keeps rendering while this runs.
+  Future<bool> invertColors({PdfPageProgressCallback? onProgress});
 }
+
+/// Callback to report progress of a per-page operation, and to stop it early.
+///
+/// Return false to stop; return true to continue.
+typedef PdfPageProgressCallback = FutureOr<bool> Function(int pagesProcessed, int totalPageCount);
 
 typedef PdfPageLoadingCallback<T> = FutureOr<bool> Function(int currentPageNumber, int totalPageCount, T? data);
 

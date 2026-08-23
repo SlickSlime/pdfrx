@@ -937,70 +937,83 @@ class _PdfDocumentPdfium extends PdfDocument {
   }
 
   @override
-  Future<void> invertColors() async {
+  Future<bool> invertColors({PdfPageProgressCallback? onProgress}) async {
     if (isEncrypted) {
       throw const PdfException('Encrypted PDF documents cannot be modified.');
     }
-    final result = await (await BackgroundWorker.instance).computeWithArena((arena, params) {
-      final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
-      final blendMode = 'Difference'.toUtf8(arena);
-      final bbox = arena<pdfium_bindings.FS_RECTF>();
-      final box = arena<Float>(4);
-      final left = box, bottom = box + 1, right = box + 2, top = box + 3;
 
-      var modified = 0;
-      final pageCount = pdfium.FPDF_GetPageCount(document);
-      for (var i = 0; i < pageCount; i++) {
-        final page = pdfium.FPDF_LoadPage(document, i);
-        if (page == nullptr) continue;
-        try {
-          // Snapshot the page's existing content as a form XObject before clearing the page. New page objects
-          // are always serialized *after* the existing content regardless of their index, so the only way to get
-          // a layer underneath the content is to re-lay the content itself as an object we insert.
-          final xobject = pdfium.FPDF_NewXObjectFromPage(document, document, i);
-          if (xobject == nullptr) continue;
-          final content = pdfium.FPDF_NewFormObjectFromXObject(xobject);
-          pdfium.FPDF_CloseXObject(xobject);
-          if (content == nullptr) continue;
+    final worker = await BackgroundWorker.instance;
+    final pageCount = await worker.compute(
+      (address) => pdfium.FPDF_GetPageCount(pdfium_bindings.FPDF_DOCUMENT.fromAddress(address)),
+      document.address,
+    );
 
-          for (var o = pdfium.FPDFPage_CountObjects(page) - 1; o >= 0; o--) {
-            final obj = pdfium.FPDFPage_GetObject(page, o);
-            if (pdfium.FPDFPage_RemoveObject(page, obj) != 0) {
-              pdfium.FPDFPageObj_Destroy(obj);
-            }
-          }
+    var modified = 0;
+    for (var i = 0; i < pageCount; i++) {
+      // One page per call. The worker isolate is shared with page rendering, so inverting the whole document in
+      // a single call would hold it for the entire export and a viewer showing this document would render
+      // nothing until it finished.
+      if (await worker.computeWithArena(_invertPage, (document: document.address, pageIndex: i))) modified++;
 
-          // 1. An opaque white ground. Blend modes composite against the page backdrop, and renderers disagree
-          // on what an unpainted backdrop is: pdfium treats it as white, while CoreGraphics (Preview, Files,
-          // Books, Quick Look) treats it as transparent, where Difference against white yields a blank white
-          // page. Painting a real white layer makes the result well-defined everywhere.
-          final base = _fullPageRect(page, bbox, left, bottom, right, top);
-          if (base == nullptr) continue;
-          pdfium.FPDFPageObj_SetFillColor(base, 255, 255, 255, 255);
-          pdfium.FPDFPath_SetDrawMode(base, 1 /* FPDF_FILLMODE_WINDING */, 0);
-          pdfium.FPDFPage_InsertObject(page, base);
+      if (onProgress != null && !await onProgress(i + 1, pageCount)) return false;
+    }
 
-          // 2. The original page content.
-          pdfium.FPDFPage_InsertObject(page, content);
+    if (pageCount > 0 && modified == 0) {
+      throw const PdfException('Failed to invert colors on any page of the document.');
+    }
+    return true;
+  }
 
-          // 3. The inverting layer.
-          final invert = _fullPageRect(page, bbox, left, bottom, right, top);
-          if (invert == nullptr) continue;
-          pdfium.FPDFPageObj_SetFillColor(invert, 255, 255, 255, 255);
-          pdfium.FPDFPath_SetDrawMode(invert, 1 /* FPDF_FILLMODE_WINDING */, 0);
-          pdfium.FPDFPageObj_SetBlendMode(invert, blendMode);
-          pdfium.FPDFPage_InsertObject(page, invert);
+  /// Rebuilds one page as a white ground, the page's original content, and a white `Difference` layer.
+  static bool _invertPage(Arena arena, ({int document, int pageIndex}) params) {
+    final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+    final bbox = arena<pdfium_bindings.FS_RECTF>();
+    final box = arena<Float>(4);
+    final left = box, bottom = box + 1, right = box + 2, top = box + 3;
 
-          if (pdfium.FPDFPage_GenerateContent(page) != 0) modified++;
-        } finally {
-          pdfium.FPDF_ClosePage(page);
+    final page = pdfium.FPDF_LoadPage(document, params.pageIndex);
+    if (page == nullptr) return false;
+    try {
+      // Snapshot the page's existing content as a form XObject before clearing the page. New page objects
+      // are always serialized *after* the existing content regardless of their index, so the only way to get
+      // a layer underneath the content is to re-lay the content itself as an object we insert.
+      final xobject = pdfium.FPDF_NewXObjectFromPage(document, document, params.pageIndex);
+      if (xobject == nullptr) return false;
+      final content = pdfium.FPDF_NewFormObjectFromXObject(xobject);
+      pdfium.FPDF_CloseXObject(xobject);
+      if (content == nullptr) return false;
+
+      for (var o = pdfium.FPDFPage_CountObjects(page) - 1; o >= 0; o--) {
+        final obj = pdfium.FPDFPage_GetObject(page, o);
+        if (pdfium.FPDFPage_RemoveObject(page, obj) != 0) {
+          pdfium.FPDFPageObj_Destroy(obj);
         }
       }
-      return (modified: modified, pageCount: pageCount);
-    }, (document: document.address,));
 
-    if (result.pageCount > 0 && result.modified == 0) {
-      throw const PdfException('Failed to invert colors on any page of the document.');
+      // 1. An opaque white ground. Blend modes composite against the page backdrop, and renderers disagree
+      // on what an unpainted backdrop is: pdfium treats it as white, while CoreGraphics (Preview, Files,
+      // Books, Quick Look) and pdf.js treat it as transparent, where Difference against white yields a blank
+      // white page. Painting a real white layer makes the result well-defined everywhere.
+      final base = _fullPageRect(page, bbox, left, bottom, right, top);
+      if (base == nullptr) return false;
+      pdfium.FPDFPageObj_SetFillColor(base, 255, 255, 255, 255);
+      pdfium.FPDFPath_SetDrawMode(base, 1 /* FPDF_FILLMODE_WINDING */, 0);
+      pdfium.FPDFPage_InsertObject(page, base);
+
+      // 2. The original page content.
+      pdfium.FPDFPage_InsertObject(page, content);
+
+      // 3. The inverting layer.
+      final invert = _fullPageRect(page, bbox, left, bottom, right, top);
+      if (invert == nullptr) return false;
+      pdfium.FPDFPageObj_SetFillColor(invert, 255, 255, 255, 255);
+      pdfium.FPDFPath_SetDrawMode(invert, 1 /* FPDF_FILLMODE_WINDING */, 0);
+      pdfium.FPDFPageObj_SetBlendMode(invert, 'Difference'.toUtf8(arena));
+      pdfium.FPDFPage_InsertObject(page, invert);
+
+      return pdfium.FPDFPage_GenerateContent(page) != 0;
+    } finally {
+      pdfium.FPDF_ClosePage(page);
     }
   }
 

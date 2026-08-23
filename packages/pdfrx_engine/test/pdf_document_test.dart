@@ -491,4 +491,43 @@ void main() {
       expect(await _pageLuminance(mergedPath), closeTo(await _pageLuminance(plainPath), 1.0));
     });
   });
+
+  group('invertColors progress', () {
+    test('reports every page in order', () async {
+      final doc = await PdfDocument.openFile(testPdfFile.path);
+      addTearDown(doc.dispose);
+
+      final reported = <int>[];
+      var reportedTotal = 0;
+      final completed = await doc.invertColors(
+        onProgress: (processed, total) {
+          reported.add(processed);
+          reportedTotal = total;
+          return true;
+        },
+      );
+
+      expect(completed, isTrue);
+      expect(reportedTotal, doc.pages.length);
+      expect(reported, List.generate(doc.pages.length, (i) => i + 1));
+    });
+
+    test('stops when the callback returns false', () async {
+      final doc = await PdfDocument.openFile(testPdfFile.path);
+      addTearDown(doc.dispose);
+      // The fixture needs more than one page for stopping to be observable.
+      expect(doc.pages.length, greaterThan(1));
+
+      var calls = 0;
+      final completed = await doc.invertColors(
+        onProgress: (processed, total) {
+          calls++;
+          return false;
+        },
+      );
+
+      expect(completed, isFalse);
+      expect(calls, 1, reason: 'no further pages should be processed after a stop');
+    });
+  });
 }
