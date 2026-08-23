@@ -18,3 +18,4 @@ export 'src/pdf_text.dart';
 export 'src/pdfrx.dart';
 export 'src/pdfrx_dart.dart';
 export 'src/pdfrx_entry_functions.dart';
+export 'src/utils/pdf_object_deduplicator.dart';

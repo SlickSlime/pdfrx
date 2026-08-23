@@ -599,6 +599,21 @@ class _PdfDocumentWasm extends PdfDocument {
     final bb = result['data'] as ByteBuffer;
     return Uint8List.view(bb.asByteData().buffer, 0, bb.lengthInBytes);
   }
+
+  @override
+  Future<void> encodePdfToFile(
+    String path, {
+    bool incremental = false,
+    bool removeSecurity = false,
+    bool deduplicateObjects = false,
+  }) async {
+    throw UnimplementedError('encodePdfToFile() is not implemented for WASM backend.');
+  }
+
+  @override
+  Future<bool> invertColors({PdfPageProgressCallback? onProgress}) async {
+    throw UnimplementedError('invertColors() is not implemented for WASM backend.');
+  }
 }
 
 class _PdfPageRenderCancellationTokenWasm extends PdfPageRenderCancellationToken {

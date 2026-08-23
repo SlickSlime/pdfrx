@@ -262,7 +262,49 @@ abstract class PdfDocument {
   ///
   /// This function internally calls [assemble] before encoding the PDF.
   Future<Uint8List> encodePdf({bool incremental = false, bool removeSecurity = false});
+
+  /// Save the PDF document directly to the file at [path].
+  ///
+  /// Functionally equivalent to writing the result of [encodePdf] to a file, but the document is streamed to disk
+  /// as it is encoded, so the whole file is never held on memory. Prefer this over [encodePdf] on memory
+  /// constrained devices or for large documents.
+  ///
+  /// If [deduplicateObjects] is true, byte-identical objects are merged before the file is written, which
+  /// undoes the resource copying that [invertColors] causes on documents with embedded fonts. This needs the
+  /// encoded document on memory, so it gives up the streaming behaviour described above.
+  ///
+  /// This function internally calls [assemble] before encoding the PDF.
+  Future<void> encodePdfToFile(
+    String path, {
+    bool incremental = false,
+    bool removeSecurity = false,
+    bool deduplicateObjects = false,
+  });
+
+  /// Invert the colors of every page in the document.
+  ///
+  /// Each page gets a white rectangle covering its crop box (falling back to its media box) composited with the
+  /// `Difference` blend mode, which inverts everything painted underneath it. Text, vector art and the document
+  /// structure are all preserved; only a handful of bytes are added per page.
+  ///
+  /// Because annotations (including form fields) are painted above the page content, they are *not* inverted.
+  ///
+  /// The document is modified in place; use [encodePdf] or [encodePdfToFile] afterwards to save the result.
+  /// Encrypted documents cannot be modified and throw a `PdfException`.
+  ///
+  /// [onProgress] is called after each page with the number of pages processed so far; returning false from it
+  /// stops the operation and makes this function return false. A stopped document is left partially inverted,
+  /// so discard it rather than saving it.
+  ///
+  /// Pages are processed one call at a time on the shared worker isolate, so a viewer showing the same document
+  /// keeps rendering while this runs.
+  Future<bool> invertColors({PdfPageProgressCallback? onProgress});
 }
+
+/// Callback to report progress of a per-page operation, and to stop it early.
+///
+/// Return false to stop; return true to continue.
+typedef PdfPageProgressCallback = FutureOr<bool> Function(int pagesProcessed, int totalPageCount);
 
 typedef PdfPageLoadingCallback<T> = FutureOr<bool> Function(int currentPageNumber, int totalPageCount, T? data);
 

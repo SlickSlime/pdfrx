@@ -499,6 +499,25 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
       'encodePdf() is not implemented for CoreGraphics backend.',
     );
   }
+
+  @override
+  Future<void> encodePdfToFile(
+    String path, {
+    bool incremental = false,
+    bool removeSecurity = false,
+    bool deduplicateObjects = false,
+  }) async {
+    throw UnimplementedError(
+      'encodePdfToFile() is not implemented for CoreGraphics backend.',
+    );
+  }
+
+  @override
+  Future<bool> invertColors({PdfPageProgressCallback? onProgress}) async {
+    throw UnimplementedError(
+      'invertColors() is not implemented for CoreGraphics backend.',
+    );
+  }
 }
 
 class _CoreGraphicsPdfPage extends PdfPage {
