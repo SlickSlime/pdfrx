@@ -10,6 +10,41 @@ import 'utils.dart';
 
 final testPdfFile = File('../pdfrx/example/viewer/assets/hello.pdf');
 
+/// Builds a minimal single-page PDF, so page geometry variants can be tested without binary fixtures.
+///
+/// [pageEntries] are extra entries for the page dictionary and [pagesEntries] for the page tree node, which is
+/// how a page ends up inheriting its /MediaBox rather than carrying one.
+File _buildMinimalPdf(
+  String path, {
+  String pageEntries = '/MediaBox[0 0 300 200]',
+  String pagesEntries = '',
+  String content = 'BT /F1 24 Tf 40 60 Td (Hello Dark) Tj ET',
+}) {
+  final objects = <String>[
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1$pagesEntries>>',
+    '<</Type/Page/Parent 2 0 R$pageEntries/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    '<</Length ${content.length + 1}>>stream\n$content\nendstream',
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
+  ];
+
+  final buffer = StringBuffer('%PDF-1.7\n');
+  final offsets = <int>[];
+  for (var i = 0; i < objects.length; i++) {
+    offsets.add(buffer.length);
+    buffer.write('${i + 1} 0 obj\n${objects[i]}\nendobj\n');
+  }
+  final xref = buffer.length;
+  buffer.write('xref\n0 ${objects.length + 1}\n0000000000 65535 f \n');
+  for (final offset in offsets) {
+    buffer.write('${offset.toString().padLeft(10, '0')} 00000 n \n');
+  }
+  buffer.write('trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n$xref\n%%EOF');
+
+  final file = File(path)..writeAsStringSync(buffer.toString());
+  return file;
+}
+
 /// Average luminance (0-255) of a rendered page, from BGRA8888 pixels.
 double _averageLuminance(PdfImage image) {
   final p = image.pixels;
@@ -322,4 +357,60 @@ void main() {
     }
   }, skip: 'needs an encrypted fixture; the guard is exercised by the app-level tests');
 
+  group('invertColors page geometry', () {
+    // A page whose box is resolved wrongly shows up as white margins around the inverted area, or as a page
+    // that is not darkened at all. /MediaBox inherited from the page tree is the case pdfium's
+    // FPDFPage_GetMediaBox does not handle, and it is common in real documents.
+    const defaultContent = 'BT /F1 24 Tf 40 60 Td (Hello Dark) Tj ET';
+    final variants = {
+      'explicit media box': (pageEntries: '/MediaBox[0 0 300 200]', pagesEntries: '', content: defaultContent),
+      'rotated 90 degrees': (
+        pageEntries: '/MediaBox[0 0 300 200]/Rotate 90',
+        pagesEntries: '',
+        content: defaultContent,
+      ),
+      'non-zero box origin': (
+        pageEntries: '/MediaBox[100 50 400 250]',
+        pagesEntries: '',
+        // The text has to sit inside the box, which does not start at the origin.
+        content: 'BT /F1 24 Tf 140 110 Td (Hello Dark) Tj ET',
+      ),
+      'inherited media box': (pageEntries: '', pagesEntries: '/MediaBox[0 0 300 200]', content: defaultContent),
+      'crop box inside media box': (
+        pageEntries: '/MediaBox[0 0 300 200]/CropBox[20 20 280 180]',
+        pagesEntries: '',
+        content: defaultContent,
+      ),
+    };
+
+    for (final entry in variants.entries) {
+      test(entry.key, () async {
+        final safeName = entry.key.replaceAll(' ', '_');
+        final source = _buildMinimalPdf(
+          '${tmpRoot.path}/geometry_$safeName.pdf',
+          pageEntries: entry.value.pageEntries,
+          pagesEntries: entry.value.pagesEntries,
+          content: entry.value.content,
+        );
+        final outPath = '${tmpRoot.path}/geometry_${safeName}_dark.pdf';
+
+        final doc = await PdfDocument.openFile(source.path);
+        await doc.invertColors();
+        await doc.encodePdfToFile(outPath);
+        await doc.dispose();
+
+        expect(await _pageLuminance(source.path), greaterThan(200), reason: 'source should be a light page');
+        expect(
+          await _pageLuminance(outPath),
+          lessThan(60),
+          reason: 'whole page should be inverted, with no un-darkened margin',
+        );
+        expect(
+          await _pageInkCoverage(outPath, darkGround: true),
+          greaterThan(0.0),
+          reason: 'page content should survive inversion',
+        );
+      });
+    }
+  });
 }
