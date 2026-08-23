@@ -601,7 +601,12 @@ class _PdfDocumentWasm extends PdfDocument {
   }
 
   @override
-  Future<void> encodePdfToFile(String path, {bool incremental = false, bool removeSecurity = false}) async {
+  Future<void> encodePdfToFile(
+    String path, {
+    bool incremental = false,
+    bool removeSecurity = false,
+    bool deduplicateObjects = false,
+  }) async {
     throw UnimplementedError('encodePdfToFile() is not implemented for WASM backend.');
   }
 

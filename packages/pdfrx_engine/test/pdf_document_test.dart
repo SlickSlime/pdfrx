@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -412,5 +413,82 @@ void main() {
         );
       });
     }
+  });
+
+  group('deduplicatePdfObjects', () {
+    test('shrinks an inverted document without changing what it renders', () async {
+      // invertColors wraps each page in a form XObject and pdfium copies the page resources into every one of
+      // them, so a document with an embedded font grows by a copy of that font per page. Deduplication is what
+      // brings it back down.
+      final plainPath = '${tmpRoot.path}/dedup_plain.pdf';
+      final dedupedPath = '${tmpRoot.path}/dedup_merged.pdf';
+
+      for (final (path, deduplicate) in [(plainPath, false), (dedupedPath, true)]) {
+        final doc = await PdfDocument.openFile(testPdfFile.path);
+        await doc.invertColors();
+        await doc.encodePdfToFile(path, deduplicateObjects: deduplicate);
+        await doc.dispose();
+      }
+
+      expect(
+        File(dedupedPath).lengthSync(),
+        lessThan(File(plainPath).lengthSync()),
+        reason: 'deduplication should remove the copied resources',
+      );
+
+      final plain = await PdfDocument.openFile(plainPath);
+      final deduped = await PdfDocument.openFile(dedupedPath);
+      addTearDown(() async {
+        await plain.dispose();
+        await deduped.dispose();
+      });
+
+      expect(deduped.pages.length, plain.pages.length);
+      expect((await deduped.pages[0].loadText())?.fullText, (await plain.pages[0].loadText())?.fullText);
+      expect(await _pageLuminance(dedupedPath), closeTo(await _pageLuminance(plainPath), 1.0));
+    });
+
+    test('leaves input untouched when it cannot be parsed', () {
+      // Shrinking a file is never worth the risk of corrupting it, so anything unexpected is passed through.
+      final garbage = Uint8List.fromList(List.generate(512, (i) => (i * 37) % 256));
+      expect(deduplicatePdfObjects(garbage), garbage);
+
+      final truncated = Uint8List.fromList(ascii.encode('%PDF-1.7\n1 0 obj\n<</Type/Catalog>>\nendobj\n'));
+      expect(deduplicatePdfObjects(truncated), truncated);
+    });
+
+    test('refuses documents whose objects it cannot all see', () async {
+      // The fixture is a hybrid-reference file: some objects live only in a cross-reference stream, invisible
+      // to a classic-xref parser. Rewriting it would silently drop them, so it must be passed through untouched.
+      final source = await File(testPdfFile.path).readAsBytes();
+      expect(deduplicatePdfObjects(source), source);
+    });
+
+    test('preserves an ordinary document that was never inverted', () async {
+      // Deduplication is not specific to inverted documents, so run it over one pdfium wrote and check that
+      // what comes out still opens and renders the same.
+      // Re-save the fixture through pdfium first, so the input uses plain cross-reference tables.
+      final plainPath = '${tmpRoot.path}/dedup_source_plain.pdf';
+      final saved = await PdfDocument.openFile(testPdfFile.path);
+      await saved.encodePdfToFile(plainPath);
+      await saved.dispose();
+
+      final source = await File(plainPath).readAsBytes();
+      final merged = deduplicatePdfObjects(source);
+      final mergedPath = '${tmpRoot.path}/dedup_plain_source.pdf';
+      await File(mergedPath).writeAsBytes(merged);
+
+      final original = await PdfDocument.openFile(plainPath);
+      final deduped = await PdfDocument.openFile(mergedPath);
+      addTearDown(() async {
+        await original.dispose();
+        await deduped.dispose();
+      });
+
+      expect(deduped.pages.length, original.pages.length);
+      expect((await deduped.pages[0].loadText())?.fullText, (await original.pages[0].loadText())?.fullText);
+      expect(deduped.pages[0].width, original.pages[0].width);
+      expect(await _pageLuminance(mergedPath), closeTo(await _pageLuminance(plainPath), 1.0));
+    });
   });
 }

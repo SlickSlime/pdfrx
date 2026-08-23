@@ -27,6 +27,7 @@ import '../pdf_permissions.dart';
 import '../pdf_rect.dart';
 import '../pdf_text.dart';
 import '../pdfrx.dart';
+import '../utils/pdf_object_deduplicator.dart';
 import '../pdfrx_entry_functions.dart';
 import '../utils/shuffle_in_place.dart';
 import 'native_utils.dart';
@@ -890,9 +891,20 @@ class _PdfDocumentPdfium extends PdfDocument {
   }
 
   @override
-  Future<void> encodePdfToFile(String path, {bool incremental = false, bool removeSecurity = false}) async {
+  Future<void> encodePdfToFile(
+    String path, {
+    bool incremental = false,
+    bool removeSecurity = false,
+    bool deduplicateObjects = false,
+  }) async {
     await assemble();
     await File(path).parent.create(recursive: true);
+    if (deduplicateObjects) {
+      // Deduplication rewrites the whole file, so it cannot be streamed out.
+      final encoded = await encodePdf(incremental: incremental, removeSecurity: removeSecurity);
+      await File(path).writeAsBytes(deduplicatePdfObjects(encoded));
+      return;
+    }
     await (await BackgroundWorker.instance).computeWithArena((arena, params) {
       // NOTE: the file is opened on the worker isolate; a RandomAccessFile cannot cross an isolate boundary.
       final sink = File(params.path).openSync(mode: FileMode.write);

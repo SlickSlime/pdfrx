@@ -505,6 +505,7 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
     String path, {
     bool incremental = false,
     bool removeSecurity = false,
+    bool deduplicateObjects = false,
   }) async {
     throw UnimplementedError(
       'encodePdfToFile() is not implemented for CoreGraphics backend.',

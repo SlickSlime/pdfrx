@@ -269,8 +269,17 @@ abstract class PdfDocument {
   /// as it is encoded, so the whole file is never held on memory. Prefer this over [encodePdf] on memory
   /// constrained devices or for large documents.
   ///
+  /// If [deduplicateObjects] is true, byte-identical objects are merged before the file is written, which
+  /// undoes the resource copying that [invertColors] causes on documents with embedded fonts. This needs the
+  /// encoded document on memory, so it gives up the streaming behaviour described above.
+  ///
   /// This function internally calls [assemble] before encoding the PDF.
-  Future<void> encodePdfToFile(String path, {bool incremental = false, bool removeSecurity = false});
+  Future<void> encodePdfToFile(
+    String path, {
+    bool incremental = false,
+    bool removeSecurity = false,
+    bool deduplicateObjects = false,
+  });
 
   /// Invert the colors of every page in the document.
   ///
