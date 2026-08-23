@@ -888,6 +888,149 @@ class _PdfDocumentPdfium extends PdfDocument {
       }
     }, (document: document.address, incremental: incremental, removeSecurity: removeSecurity));
   }
+
+  @override
+  Future<void> encodePdfToFile(String path, {bool incremental = false, bool removeSecurity = false}) async {
+    await assemble();
+    await File(path).parent.create(recursive: true);
+    await (await BackgroundWorker.instance).computeWithArena((arena, params) {
+      // NOTE: the file is opened on the worker isolate; a RandomAccessFile cannot cross an isolate boundary.
+      final sink = File(params.path).openSync(mode: FileMode.write);
+
+      int write(Pointer<pdfium_bindings.FPDF_FILEWRITE> pThis, Pointer<Void> pData, int size) {
+        sink.writeFromSync(Pointer<Uint8>.fromAddress(pData.address).asTypedList(size));
+        return size;
+      }
+
+      final nativeWriteCallable = _NativeFileWriteCallable.isolateLocal(write, exceptionalReturn: 0);
+      try {
+        final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+        final fw = arena<pdfium_bindings.FPDF_FILEWRITE>();
+        fw.ref.version = 1;
+        fw.ref.WriteBlock = nativeWriteCallable.nativeFunction;
+        final int flags;
+        if (params.removeSecurity) {
+          flags = 3; // FPDF_SAVE_NO_SECURITY(3)
+        } else {
+          flags = params.incremental ? 1 : 2; // FPDF_INCREMENTAL(1) or FPDF_NO_INCREMENTAL(2)
+        }
+        if (pdfium.FPDF_SaveAsCopy(document, fw, flags) == 0) {
+          throw const PdfException('Failed to save PDF document.');
+        }
+      } finally {
+        nativeWriteCallable.close();
+        sink.closeSync();
+      }
+    }, (document: document.address, path: path, incremental: incremental, removeSecurity: removeSecurity));
+  }
+
+  @override
+  Future<void> invertColors() async {
+    if (isEncrypted) {
+      throw const PdfException('Encrypted PDF documents cannot be modified.');
+    }
+    final result = await (await BackgroundWorker.instance).computeWithArena((arena, params) {
+      final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+      final blendMode = 'Difference'.toUtf8(arena);
+      final bbox = arena<pdfium_bindings.FS_RECTF>();
+      final box = arena<Float>(4);
+      final left = box, bottom = box + 1, right = box + 2, top = box + 3;
+
+      var modified = 0;
+      final pageCount = pdfium.FPDF_GetPageCount(document);
+      for (var i = 0; i < pageCount; i++) {
+        final page = pdfium.FPDF_LoadPage(document, i);
+        if (page == nullptr) continue;
+        try {
+          // Snapshot the page's existing content as a form XObject before clearing the page. New page objects
+          // are always serialized *after* the existing content regardless of their index, so the only way to get
+          // a layer underneath the content is to re-lay the content itself as an object we insert.
+          final xobject = pdfium.FPDF_NewXObjectFromPage(document, document, i);
+          if (xobject == nullptr) continue;
+          final content = pdfium.FPDF_NewFormObjectFromXObject(xobject);
+          pdfium.FPDF_CloseXObject(xobject);
+          if (content == nullptr) continue;
+
+          for (var o = pdfium.FPDFPage_CountObjects(page) - 1; o >= 0; o--) {
+            final obj = pdfium.FPDFPage_GetObject(page, o);
+            if (pdfium.FPDFPage_RemoveObject(page, obj) != 0) {
+              pdfium.FPDFPageObj_Destroy(obj);
+            }
+          }
+
+          // 1. An opaque white ground. Blend modes composite against the page backdrop, and renderers disagree
+          // on what an unpainted backdrop is: pdfium treats it as white, while CoreGraphics (Preview, Files,
+          // Books, Quick Look) treats it as transparent, where Difference against white yields a blank white
+          // page. Painting a real white layer makes the result well-defined everywhere.
+          final base = _fullPageRect(page, bbox, left, bottom, right, top);
+          if (base == nullptr) continue;
+          pdfium.FPDFPageObj_SetFillColor(base, 255, 255, 255, 255);
+          pdfium.FPDFPath_SetDrawMode(base, 1 /* FPDF_FILLMODE_WINDING */, 0);
+          pdfium.FPDFPage_InsertObject(page, base);
+
+          // 2. The original page content.
+          pdfium.FPDFPage_InsertObject(page, content);
+
+          // 3. The inverting layer.
+          final invert = _fullPageRect(page, bbox, left, bottom, right, top);
+          if (invert == nullptr) continue;
+          pdfium.FPDFPageObj_SetFillColor(invert, 255, 255, 255, 255);
+          pdfium.FPDFPath_SetDrawMode(invert, 1 /* FPDF_FILLMODE_WINDING */, 0);
+          pdfium.FPDFPageObj_SetBlendMode(invert, blendMode);
+          pdfium.FPDFPage_InsertObject(page, invert);
+
+          if (pdfium.FPDFPage_GenerateContent(page) != 0) modified++;
+        } finally {
+          pdfium.FPDF_ClosePage(page);
+        }
+      }
+      return (modified: modified, pageCount: pageCount);
+    }, (document: document.address,));
+
+    if (result.pageCount > 0 && result.modified == 0) {
+      throw const PdfException('Failed to invert colors on any page of the document.');
+    }
+  }
+
+  /// Create a rectangle page object covering the whole of [page], in unrotated page coordinates.
+  ///
+  /// Returns [nullptr] if the page bounds cannot be determined.
+  static pdfium_bindings.FPDF_PAGEOBJECT _fullPageRect(
+    pdfium_bindings.FPDF_PAGE page,
+    Pointer<pdfium_bindings.FS_RECTF> bbox,
+    Pointer<Float> left,
+    Pointer<Float> bottom,
+    Pointer<Float> right,
+    Pointer<Float> top,
+  ) {
+    double l, b, w, h;
+    // FPDF_GetPageBoundingBox resolves /MediaBox and /CropBox inherited from the page tree, which the
+    // FPDFPage_Get*Box functions do not; many real-world PDFs only set the boxes on the tree node.
+    if (pdfium.FPDF_GetPageBoundingBox(page, bbox) != 0 && bbox.ref.right != bbox.ref.left) {
+      l = bbox.ref.left;
+      b = bbox.ref.bottom < bbox.ref.top ? bbox.ref.bottom : bbox.ref.top;
+      w = (bbox.ref.right - bbox.ref.left).abs();
+      h = (bbox.ref.top - bbox.ref.bottom).abs();
+    } else if (pdfium.FPDFPage_GetCropBox(page, left, bottom, right, top) != 0 ||
+        pdfium.FPDFPage_GetMediaBox(page, left, bottom, right, top) != 0) {
+      l = left.value;
+      b = bottom.value;
+      w = right.value - left.value;
+      h = top.value - bottom.value;
+    } else {
+      // Last resort: the page size as reported by pdfium, which is in *rotated* (display) orientation.
+      final rotation = pdfium.FPDFPage_GetRotation(page);
+      final pw = pdfium.FPDF_GetPageWidthF(page);
+      final ph = pdfium.FPDF_GetPageHeightF(page);
+      final swapped = rotation == 1 || rotation == 3; // 90 or 270 degrees
+      l = 0;
+      b = 0;
+      w = swapped ? ph : pw;
+      h = swapped ? pw : ph;
+    }
+    if (w <= 0 || h <= 0) return nullptr;
+    return pdfium.FPDFPageObj_CreateNewRect(l, b, w, h);
+  }
 }
 
 typedef _NativeFileWriteCallable =

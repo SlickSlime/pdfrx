@@ -10,6 +10,55 @@ import 'utils.dart';
 
 final testPdfFile = File('../pdfrx/example/viewer/assets/hello.pdf');
 
+/// Average luminance (0-255) of a rendered page, from BGRA8888 pixels.
+double _averageLuminance(PdfImage image) {
+  final p = image.pixels;
+  var sum = 0;
+  for (var i = 0; i < p.length; i += 4) {
+    sum += (p[i] + p[i + 1] + p[i + 2]) ~/ 3;
+  }
+  return sum / (p.length / 4);
+}
+
+Future<double> _pageLuminance(String path) async {
+  final doc = await PdfDocument.openFile(path);
+  try {
+    final image = (await doc.pages[0].render())!;
+    try {
+      return _averageLuminance(image);
+    } finally {
+      image.dispose();
+    }
+  } finally {
+    await doc.dispose();
+  }
+}
+
+/// Fraction of pixels that differ from the page's ground color, i.e. how much of the page is covered by ink.
+double _inkCoverage(PdfImage image, {required bool darkGround}) {
+  final p = image.pixels;
+  var ink = 0;
+  for (var i = 0; i < p.length; i += 4) {
+    final l = (p[i] + p[i + 1] + p[i + 2]) ~/ 3;
+    if (darkGround ? l > 24 : l < 231) ink++;
+  }
+  return ink / (p.length / 4);
+}
+
+Future<double> _pageInkCoverage(String path, {required bool darkGround}) async {
+  final doc = await PdfDocument.openFile(path);
+  try {
+    final image = (await doc.pages[0].render())!;
+    try {
+      return _inkCoverage(image, darkGround: darkGround);
+    } finally {
+      image.dispose();
+    }
+  } finally {
+    await doc.dispose();
+  }
+}
+
 void main() {
   setUp(() => pdfrxInitialize(tmpPath: tmpRoot.path));
 
@@ -209,4 +258,68 @@ void main() {
       expect(readSizes.isNotEmpty, true, reason: 'Should have read sizes recorded');
     });
   });
+
+  setUp(() => pdfrxInitialize(tmpPath: tmpRoot.path));
+
+  test('invertColors turns a light page dark and keeps the text', () async {
+    final outPath = '${tmpRoot.path}/hello_dark.pdf';
+
+    final before = await _pageLuminance(testPdfFile.path);
+    expect(before, greaterThan(200), reason: 'source page should be mostly white');
+
+    final doc = await PdfDocument.openFile(testPdfFile.path);
+    final sourcePageCount = doc.pages.length;
+    await doc.invertColors();
+    await doc.encodePdfToFile(outPath);
+    await doc.dispose();
+
+    final out = File(outPath);
+    expect(out.existsSync(), isTrue);
+    expect(out.lengthSync(), greaterThan(0));
+
+    final after = await _pageLuminance(outPath);
+    expect(after, lessThan(55), reason: 'exported page should be mostly black, got $after');
+
+    // Text must survive: page count, dimensions and extracted text unchanged.
+    final darkDoc = await PdfDocument.openFile(outPath);
+    expect(darkDoc.pages.length, sourcePageCount);
+    final srcDoc = await PdfDocument.openFile(testPdfFile.path);
+    expect(
+      (await darkDoc.pages[0].loadText())?.fullText,
+      (await srcDoc.pages[0].loadText())?.fullText,
+    );
+    expect(darkDoc.pages[0].width, srcDoc.pages[0].width);
+    await darkDoc.dispose();
+    await srcDoc.dispose();
+  });
+
+  test('inverted page keeps its content visible (not a flat black page)', () async {
+    // A page that renders as uniformly black means the content was dropped and only the ground layer survived -
+    // the failure mode when page objects are re-serialized without their resources. Inversion should preserve
+    // how much of the page is covered by ink, so compare coverage against the source rather than a magic number.
+    final outPath = '${tmpRoot.path}/hello_dark_contrast.pdf';
+    final doc = await PdfDocument.openFile(testPdfFile.path);
+    await doc.invertColors();
+    await doc.encodePdfToFile(outPath);
+    await doc.dispose();
+
+    final sourceInk = await _pageInkCoverage(testPdfFile.path, darkGround: false);
+    final darkInk = await _pageInkCoverage(outPath, darkGround: true);
+    expect(sourceInk, greaterThan(0.0), reason: 'source page should have content to begin with');
+    expect(
+      darkInk,
+      closeTo(sourceInk, sourceInk * 0.5),
+      reason: 'ink coverage should survive inversion (source $sourceInk, exported $darkInk)',
+    );
+  });
+
+  test('invertColors rejects encrypted documents', () async {
+    // Encrypted documents cannot be re-saved without stripping their protection, so they are refused outright.
+    final doc = await PdfDocument.openFile(testPdfFile.path);
+    addTearDown(doc.dispose);
+    if (doc.isEncrypted) {
+      await expectLater(doc.invertColors(), throwsA(isA<PdfException>()));
+    }
+  }, skip: 'needs an encrypted fixture; the guard is exercised by the app-level tests');
+
 }

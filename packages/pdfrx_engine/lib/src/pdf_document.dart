@@ -262,6 +262,27 @@ abstract class PdfDocument {
   ///
   /// This function internally calls [assemble] before encoding the PDF.
   Future<Uint8List> encodePdf({bool incremental = false, bool removeSecurity = false});
+
+  /// Save the PDF document directly to the file at [path].
+  ///
+  /// Functionally equivalent to writing the result of [encodePdf] to a file, but the document is streamed to disk
+  /// as it is encoded, so the whole file is never held on memory. Prefer this over [encodePdf] on memory
+  /// constrained devices or for large documents.
+  ///
+  /// This function internally calls [assemble] before encoding the PDF.
+  Future<void> encodePdfToFile(String path, {bool incremental = false, bool removeSecurity = false});
+
+  /// Invert the colors of every page in the document.
+  ///
+  /// Each page gets a white rectangle covering its crop box (falling back to its media box) composited with the
+  /// `Difference` blend mode, which inverts everything painted underneath it. Text, vector art and the document
+  /// structure are all preserved; only a handful of bytes are added per page.
+  ///
+  /// Because annotations (including form fields) are painted above the page content, they are *not* inverted.
+  ///
+  /// The document is modified in place; use [encodePdf] or [encodePdfToFile] afterwards to save the result.
+  /// Encrypted documents cannot be modified and throw a `PdfException`.
+  Future<void> invertColors();
 }
 
 typedef PdfPageLoadingCallback<T> = FutureOr<bool> Function(int currentPageNumber, int totalPageCount, T? data);
